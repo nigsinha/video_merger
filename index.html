@@ -1,0 +1,567 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video Merger</title>
+<style>
+  :root { color-scheme:dark; --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --txt:#e8eaf0; --mut:#8b93a5; --acc:#4f8cff; --ok:#34c38f; --err:#ef5b5b; --warn:#e3a43c; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  .wrap { max-width:760px; margin:0 auto; padding:20px 16px 60px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { color:var(--mut); margin:0 0 20px; }
+  .slot { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:10px; display:flex; gap:12px; align-items:center; }
+  .num { width:28px; height:28px; border-radius:50%; background:var(--line); display:grid; place-items:center; font-weight:600; flex:none; }
+  .slot.filled .num { background:var(--acc); }
+  .thumb { width:84px; height:48px; border-radius:6px; background:#000; object-fit:contain; flex:none; }
+  .info { flex:1; min-width:0; }
+  .name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .meta { color:var(--mut); font-size:13px; }
+  .err { color:var(--err); font-size:13px; }
+  button, label.btn { background:var(--line); color:var(--txt); border:0; border-radius:8px; padding:8px 12px; cursor:pointer; font-size:14px; }
+  button:hover, label.btn:hover { background:#363c4a; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  button:focus-visible, label.btn:focus-within, select:focus-visible { outline:2px solid var(--acc); outline-offset:2px; }
+  .primary { background:var(--acc); color:#fff; font-weight:600; padding:12px 18px; width:100%; font-size:16px; }
+  .primary:hover { background:#3f78e6; }
+  #cancelBtn { display:none; width:100%; margin-top:8px; }
+  .actions { display:flex; gap:6px; flex:none; flex-wrap:wrap; justify-content:flex-end; }
+  input[type=file] { position:absolute; width:1px; height:1px; opacity:0; overflow:hidden; clip:rect(0 0 0 0); }
+  label.btn { position:relative; }
+  select { background:var(--line); color:var(--txt); border:0; border-radius:8px; padding:9px 10px; font-size:14px; }
+  select:disabled { opacity:.5; }
+  .bar { height:10px; background:var(--line); border-radius:6px; overflow:hidden; margin:14px 0 6px; display:none; }
+  .bar > div { height:100%; width:0; background:var(--ok); transition:width .2s; }
+  #status { color:var(--mut); font-size:14px; min-height:22px; }
+  #status.bad { color:var(--err); }
+  #status.warn { color:var(--warn); }
+  canvas { width:100%; height:auto; border-radius:10px; background:#000; margin-top:14px; display:none; }
+  #result { margin-top:16px; display:none; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  #result video { width:100%; border-radius:8px; background:#000; }
+  #result a { display:inline-block; margin-top:10px; background:var(--ok); color:#06241a; font-weight:600; padding:10px 16px; border-radius:8px; text-decoration:none; }
+  .note { color:var(--mut); font-size:13px; margin-top:18px; }
+  @media (max-width:520px){ .thumb{display:none;} .slot{flex-wrap:wrap;} .actions{width:100%; justify-content:flex-start;} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Video Merger</h1>
+  <p class="sub" id="sub"></p>
+
+  <div id="slots"></div>
+
+  <div class="slot" style="margin-top:14px">
+    <div class="info">
+      <label for="mode" style="font-weight:600">Merge method</label>
+      <div class="meta">Exact join keeps audio in sync and quality unchanged (downloads a ~25 MB engine on each visit, needs internet). If your clips differ in size, or the join fails, it switches to Compatibility automatically.</div>
+    </div>
+    <select id="mode">
+      <option value="exact" selected>Exact join (recommended)</option>
+      <option value="realtime">Compatibility (real-time)</option>
+    </select>
+  </div>
+
+  <div class="slot">
+    <div class="info">
+      <label for="quality" style="font-weight:600">Output quality</label>
+      <div class="meta" id="estimate">Estimated size appears once you add 2 videos.</div>
+    </div>
+    <select id="quality">
+      <option value="match" selected>Match originals</option>
+      <option value="low">Low (smallest file)</option>
+      <option value="medium">Medium</option>
+      <option value="high">High</option>
+      <option value="max">Maximum</option>
+    </select>
+  </div>
+
+  <button id="mergeBtn" class="primary" disabled>Merge videos</button>
+  <button id="cancelBtn" type="button">Cancel</button>
+  <div class="bar" id="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Merge progress"><div id="fill"></div></div>
+  <div id="status" role="status" aria-live="polite"></div>
+  <canvas id="cv" width="1280" height="720"></canvas>
+
+  <div id="result">
+    <video id="out" controls playsinline></video>
+    <a id="dl" download>Download merged video</a>
+    <div class="meta" id="outMeta" style="margin-top:8px"></div>
+  </div>
+
+  <p class="note">The output uses the size and aspect ratio of Video 1 (no stretching or cropping; Compatibility mode caps the longest side at 1920 px). Any later clip with a different shape is fitted inside that frame with black bars, because one video file can only have one size. Compatibility mode plays each clip in real time, so a 60 s total takes about 60 s — keep this tab open and in the foreground. Output is MP4 where your browser supports it (Chrome / Edge / Safari), otherwise WebM. WebM files made this way may not show a total length or allow seeking in some players.</p>
+</div>
+
+<script>
+const MAX_MB = 100;                 // per-video size limit
+const MAX_BYTES = MAX_MB * 1024 * 1024;
+const MAX_EDGE = 1920;              // Compatibility mode: longest side of the output
+const SLOT_COUNT = 5;
+const FPS = 30;
+let W = 1280, H = 720;
+const blank = () => ({file:null, url:null, thumb:null, duration:0, w:0, h:0, error:''});
+const slots = Array.from({length: SLOT_COUNT}, blank);
+
+document.getElementById('sub').textContent = `Combine up to ${SLOT_COUNT} MP4 videos (max ${MAX_MB} MB each) into one. Runs fully in your browser — nothing is uploaded.`;
+const $slots = document.getElementById('slots');
+const $merge = document.getElementById('mergeBtn');
+const $cancel = document.getElementById('cancelBtn');
+const $status = document.getElementById('status');
+const $bar = document.getElementById('bar');
+const $fill = document.getElementById('fill');
+const $cv = document.getElementById('cv');
+const $out = document.getElementById('out');
+const $dl = document.getElementById('dl');
+const ctx2d = $cv.getContext('2d', { alpha: false });
+
+const fmtMB = b => (b / 1048576).toFixed(2) + ' MB';
+const fmtT = s => { s = Math.round(s); return Math.floor(s/60) + ':' + String(s%60).padStart(2,'0'); };
+const even = n => Math.max(2, Math.round(n / 2) * 2);
+function outSize(c) { const k = Math.min(1, MAX_EDGE / Math.max(c.w, c.h)); return [even(c.w * k), even(c.h * k)]; }
+function escapeHtml(t){ return t.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function say(msg, kind) { $status.textContent = msg; $status.className = kind === true ? 'bad' : (kind || ''); }
+
+function setProgress(pct) {
+  const p = Math.max(0, Math.min(100, Math.round(pct)));
+  $fill.style.width = p + '%';
+  $bar.setAttribute('aria-valuenow', String(p));
+}
+
+let merging = false;
+let currentAbort = null;      // aborts the clip currently playing (Compatibility mode)
+let cancelRequested = false;
+let fallbackReason = '';      // why Exact join was abandoned (shown after a Compatibility merge)
+let outUrl = null;            // last merged output URL, revoked when replaced
+
+window.addEventListener('beforeunload', e => {
+  if (merging) { e.preventDefault(); e.returnValue = ''; }
+});
+
+function validClips() { return slots.filter(s => s.file && !s.error && s.duration); }
+
+function render() {
+  $slots.innerHTML = '';
+  slots.forEach((s, i) => {
+    const d = document.createElement('div');
+    d.className = 'slot' + (s.file && !s.error ? ' filled' : '');
+    const thumb = s.thumb && !s.error ? `<img class="thumb" src="${s.thumb}" alt="">` : '';
+    const info = s.file
+      ? `<div class="name">${escapeHtml(s.file.name)}</div>
+         <div class="meta">${fmtMB(s.file.size)}${s.duration ? ' · ' + fmtT(s.duration) : ''}${s.w ? ' · ' + s.w + '×' + s.h : ''}</div>
+         ${s.error ? `<div class="err">${s.error}</div>` : ''}`
+      : `<div class="meta">Video ${i+1} — no file selected</div>`;
+    d.innerHTML = `<div class="num">${i+1}</div>${thumb}<div class="info">${info}</div>
+      <div class="actions">
+        <label class="btn">${s.file ? 'Replace' : 'Choose'}<input type="file" accept="video/mp4,.mp4" data-i="${i}" aria-label="${s.file ? 'Replace' : 'Choose'} video ${i+1}" ${merging ? 'disabled' : ''}></label>
+        ${s.file ? `<button data-act="up" data-i="${i}" aria-label="Move video ${i+1} up" ${i===0||merging?'disabled':''}>↑</button>
+                    <button data-act="down" data-i="${i}" aria-label="Move video ${i+1} down" ${i===SLOT_COUNT-1||merging?'disabled':''}>↓</button>
+                    <button data-act="clear" data-i="${i}" aria-label="Remove video ${i+1}" ${merging?'disabled':''}>✕</button>` : ''}
+      </div>`;
+    $slots.appendChild(d);
+  });
+  const valid = validClips().length;
+  $merge.disabled = valid < 2 || merging;
+  $merge.textContent = valid < 2 ? 'Add at least 2 videos' : `Merge ${valid} videos`;
+  updateEstimate();
+}
+
+$slots.addEventListener('change', e => {
+  if (e.target.type !== 'file' || merging) return;
+  const f = e.target.files[0];
+  const i = +e.target.dataset.i;
+  e.target.value = '';   // allow choosing the same file again
+  if (f) setFile(i, f);
+});
+$slots.addEventListener('click', e => {
+  const b = e.target.closest('button[data-act]');
+  if (!b || merging) return;
+  const i = +b.dataset.i, act = b.dataset.act;
+  if (act === 'clear') { release(slots[i]); slots[i] = blank(); }
+  if (act === 'up' && i > 0) [slots[i-1], slots[i]] = [slots[i], slots[i-1]];
+  if (act === 'down' && i < SLOT_COUNT-1) [slots[i+1], slots[i]] = [slots[i], slots[i+1]];
+  render();
+  const ni = act === 'up' ? i - 1 : act === 'down' ? i + 1 : i;
+  const target = act === 'clear' ? $slots.querySelector(`input[data-i="${ni}"]`) : $slots.querySelector(`button[data-act="${act}"][data-i="${ni}"]:not(:disabled)`);
+  if (target) target.focus();
+});
+function release(s){ if (s.url) URL.revokeObjectURL(s.url); }
+
+function setFile(i, f) {
+  release(slots[i]);
+  const s = blank();
+  s.file = f;
+  slots[i] = s;
+  const isMp4 = f.type === 'video/mp4' || /\.mp4$/i.test(f.name);
+  if (!isMp4) s.error = 'Not an MP4 file.';
+  else if (f.size > MAX_BYTES) s.error = `Too large (${fmtMB(f.size)}). Limit is ${MAX_MB} MB.`;
+  if (s.error) { render(); return; }
+  s.url = URL.createObjectURL(f);
+  // Probe element: read details + grab one thumbnail, then release the decoder immediately
+  // (phones allow only a few video decoders at once).
+  const v = document.createElement('video');
+  v.preload = 'auto'; v.muted = true; v.playsInline = true;
+  let freed = false;
+  const free = () => {
+    if (freed) return; freed = true;
+    v.onloadedmetadata = v.onseeked = v.onerror = null;
+    v.removeAttribute('src'); try { v.load(); } catch (_) {}
+  };
+  v.onloadedmetadata = () => {
+    s.duration = v.duration; s.w = v.videoWidth; s.h = v.videoHeight;
+    if (!isFinite(s.duration) || !s.w) { s.error = 'Could not read video details.'; free(); render(); return; }
+    render();
+    v.onseeked = () => {
+      try {
+        const c = document.createElement('canvas');
+        c.height = 96; c.width = Math.max(1, Math.round(s.w / s.h * 96));
+        c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+        s.thumb = c.toDataURL('image/jpeg', 0.6);
+      } catch (_) {}
+      free(); render();
+    };
+    v.currentTime = Math.min(0.1, s.duration / 2);
+    setTimeout(() => { free(); }, 4000);
+  };
+  v.onerror = () => { s.error = 'Could not read this video (unsupported codec?).'; free(); render(); };
+  setTimeout(() => { if (!s.duration && !s.error && !freed) { s.error = 'Timed out reading this video.'; free(); render(); } }, 8000);
+  v.src = s.url;
+  render();
+}
+
+const $quality = document.getElementById('quality');
+const $mode = document.getElementById('mode');
+const $estimate = document.getElementById('estimate');
+$quality.addEventListener('change', updateEstimate);
+$mode.addEventListener('change', updateEstimate);
+
+const sameSize = clips => clips.every(c => c.w === clips[0].w && c.h === clips[0].h);
+// Exact join is only possible when the mode is "exact" AND all clips share one frame size.
+const willUseExact = clips => $mode.value === 'exact' && sameSize(clips);
+
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const el = document.createElement('script');
+    el.src = src;
+    el.onload = () => res();
+    el.onerror = () => {
+      el.remove();
+      rej(new Error('Could not download ' + src.split('/').pop() + '. Check your internet connection.'));
+    };
+    document.head.appendChild(el);
+  });
+}
+
+let ffmpegInst = null;
+// Uses ffmpeg.wasm 0.9.x: single-thread, no SharedArrayBuffer required,
+// so it works when this file is opened from the phone's storage (content:// or file://).
+async function loadFFmpeg(stage = () => {}) {
+  if (ffmpegInst) return ffmpegInst;
+  stage('Engine step 1/3: loading scripts…');
+  if (!window.FFmpeg) await loadScript('https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.9.8/dist/ffmpeg.min.js');
+  const ff = window.FFmpeg.createFFmpeg({
+    log: false,
+    corePath: 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.9.0/dist/ffmpeg-core.js'
+  });
+  stage('Engine step 2/3: downloading video engine (~25 MB, may take a minute on mobile data)…');
+  let t;
+  const timeout = new Promise((_, rej) => { t = setTimeout(() => rej(new Error(
+    'The engine did not start within 2 minutes. Check your internet connection and try again, or switch Merge method to Compatibility.')), 120000); });
+  try { await Promise.race([ff.load(), timeout]); } finally { clearTimeout(t); }
+  stage('Engine step 3/3: ready.');
+  ffmpegInst = ff;
+  return ff;
+}
+
+// ffmpeg.wasm 0.9.x does NOT expose window.FFmpeg.fetchFile reliably.
+// Read the file ourselves and hand ffmpeg a Uint8Array — always works.
+async function fileToU8(file) {
+  return new Uint8Array(await file.arrayBuffer());
+}
+
+function probeDuration(url) {
+  return new Promise(res => {
+    const v = document.createElement('video');
+    v.preload = 'metadata';
+    const done = d => { v.onloadedmetadata = v.onerror = null; v.removeAttribute('src'); try { v.load(); } catch (_) {} res(d); };
+    v.onloadedmetadata = () => done(v.duration);
+    v.onerror = () => done(NaN);
+    setTimeout(() => done(NaN), 8000);
+    v.src = url;
+  });
+}
+
+function showResult(blob, ext, metaText) {
+  if (outUrl) URL.revokeObjectURL(outUrl);
+  outUrl = URL.createObjectURL(blob);
+  // MediaRecorder WebM often reports an infinite duration; nudge the preview to compute it.
+  $out.onloadedmetadata = () => {
+    $out.onloadedmetadata = null;
+    if ($out.duration === Infinity) {
+      $out.ontimeupdate = () => { $out.ontimeupdate = null; $out.currentTime = 0; };
+      $out.currentTime = 1e101;
+    }
+  };
+  $out.src = outUrl;
+  $dl.href = outUrl; $dl.download = `merged-video.${ext}`;
+  document.getElementById('outMeta').textContent = metaText;
+  document.getElementById('result').style.display = 'block';
+}
+
+function hideResult() {
+  document.getElementById('result').style.display = 'none';
+  if (outUrl) { $out.removeAttribute('src'); try { $out.load(); } catch (_) {} URL.revokeObjectURL(outUrl); outUrl = null; }
+}
+
+// Joins the files without re-encoding: no quality loss, audio stays in sync, size = sum of inputs.
+async function mergeExact(clips) {
+  merging = true; cancelRequested = false; render();
+  hideResult();
+  $cancel.style.display = 'none';   // an ffmpeg run cannot be cancelled safely
+  $bar.style.display = 'block'; setProgress(2);
+  const total = clips.reduce((a, c) => a + c.duration, 0);
+  let ff = null, ok = false;
+  try {
+    if (typeof SharedArrayBuffer === 'undefined') throw new Error('browser feature SharedArrayBuffer is unavailable (start the page with server.py)');
+    say('Loading merge engine…');
+    ff = await loadFFmpeg(m => say(m));
+    ff.setProgress(({ ratio }) => { if (ratio > 0 && ratio <= 1) setProgress(30 + ratio * 65); });
+    for (let i = 0; i < clips.length; i++) {
+      say(`Reading video ${i + 1} of ${clips.length}…`);
+      ff.FS('writeFile', `in${i}.mp4`, await fileToU8(clips[i].file));
+      setProgress(5 + (i + 1) / clips.length * 25);
+    }
+    ff.FS('writeFile', 'list.txt', clips.map((_, i) => `file 'in${i}.mp4'`).join('\n'));
+    say('Joining videos…');
+    try {
+      await ff.run('-fflags', '+genpts', '-f', 'concat', '-safe', '0', '-i', 'list.txt', '-c', 'copy', '-avoid_negative_ts', 'make_zero', '-movflags', '+faststart', 'out.mp4');
+    } catch (e) {
+      throw new Error('the clips use different encoding and could not be joined directly');
+    }
+    let data;
+    try { data = ff.FS('readFile', 'out.mp4'); } catch (e) { throw new Error('the join produced no output'); }
+    const blob = new Blob([data], { type: 'video/mp4' });
+    setProgress(100);
+    showResult(blob, 'mp4', `MP4 · ${clips[0].w}×${clips[0].h} · ${fmtMB(blob.size)} · ${fmtT(total)}`);
+
+    // Stream-copy can silently produce broken output when clips differ in fps / audio format.
+    // Compare the real output length with the expected sum to catch it.
+    const outDur = await probeDuration(outUrl);
+    if (!isFinite(outDur) || Math.abs(outDur - total) > Math.max(0.5, total * 0.03)) {
+      throw new Error(`wrong length: expected ${fmtT(total)}${isFinite(outDur) ? ', got ' + fmtT(outDur) : ''}`);
+    }
+    say('Done.');
+    ok = true;
+  } catch (err) {
+    fallbackReason = err.message;
+    hideResult();
+  } finally {
+    // Free the wasm memory (inputs + output) — important on phones. It reloads from cache next time.
+    if (ff) { try { ff.exit(); } catch (_) {} ffmpegInst = null; }
+    merging = false; render();
+  }
+  return ok;
+}
+
+function computeBitrate(clips, w, h) {
+  const q = $quality.value;
+  const totalDur = clips.reduce((a, c) => a + c.duration, 0);
+  const sourceBps = clips.reduce((a, c) => a + c.file.size * 8, 0) / totalDur; // avg bitrate of originals (incl. audio)
+  const pixelBps = f => w * h * FPS * f;
+  let bps;
+  if (q === 'match') bps = sourceBps * 0.9;      // leave room for audio
+  else if (q === 'low') bps = pixelBps(0.05);
+  else if (q === 'medium') bps = pixelBps(0.1);
+  else if (q === 'high') bps = pixelBps(0.17);
+  else bps = pixelBps(0.2);
+  // Cap at 8 Mbps: real-time encoding above this overloads many devices and makes audio drift from video.
+  return Math.round(Math.min(8_000_000, Math.max(500_000, bps)));
+}
+
+function updateEstimate() {
+  const clips = validClips();
+  const exact = clips.length >= 2 && willUseExact(clips);
+  // Quality only matters when we actually re-encode.
+  $quality.disabled = $mode.value === 'exact' && (clips.length < 2 || exact);
+  if (clips.length < 2) { $estimate.textContent = 'Estimated size appears once you add 2 videos.'; return; }
+  if (exact) {
+    $estimate.textContent = `Estimated output: ~${fmtMB(clips.reduce((a, c) => a + c.file.size, 0))} (same quality as originals)`;
+    return;
+  }
+  const [w, h] = outSize(clips[0]);
+  const dur = clips.reduce((a, c) => a + c.duration, 0);
+  const bytes = (computeBitrate(clips, w, h) + 128_000) * dur / 8;
+  const why = $mode.value === 'exact' ? ' — clips differ in size, so Compatibility is used' : '';
+  $estimate.textContent = `Estimated output: ~${fmtMB(bytes)} (${w}×${h}, ${fmtT(dur)})${why}`;
+}
+
+function pickMime() {
+  const list = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm'
+  ];
+  return list.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+}
+
+function drawFrame(v) {
+  ctx2d.fillStyle = '#000'; ctx2d.fillRect(0, 0, W, H);
+  const vw = v.videoWidth, vh = v.videoHeight;
+  if (!vw || !vh) return;
+  const scale = Math.min(W / vw, H / vh);   // fit inside, never stretch
+  const dw = vw * scale, dh = vh * scale;
+  ctx2d.drawImage(v, (W - dw) / 2, (H - dh) / 2, dw, dh);
+}
+
+$cancel.addEventListener('click', () => {
+  cancelRequested = true;
+  say('Cancelling…');
+  if (currentAbort) currentAbort();
+});
+
+$merge.addEventListener('click', async () => {
+  const clips = validClips();
+  if (clips.length < 2) return;
+  if (willUseExact(clips)) { if (await mergeExact(clips)) return; }
+  const mime = pickMime();
+  if (!mime) { say('This browser cannot record video. Try Chrome, Edge or Safari.', true); return; }
+
+  // One <video> element for the whole merge, created inside the tap handler. iOS only allows
+  // playback that traces back to the user's tap, and a single element also avoids decoder limits.
+  // It stays on-screen (tiny, near-invisible) because browsers throttle fully hidden video.
+  const v = document.createElement('video');
+  v.playsInline = true;
+  v.preload = 'auto';
+  v.style.cssText = 'position:fixed;right:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none';
+  document.body.appendChild(v);
+
+  merging = true; cancelRequested = false; render();
+  hideResult();
+  $cancel.style.display = 'block';
+
+  // Output size = size of the first clip, so nothing changes shape.
+  [W, H] = outSize(clips[0]);
+  $cv.width = W; $cv.height = H;
+  $cv.style.display = 'block'; $bar.style.display = 'block'; setProgress(0);
+  const fbNote = fallbackReason; fallbackReason = '';
+  say(fbNote ? `Exact join didn't work (${fbNote}). Using Compatibility mode…` : $mode.value === 'exact' ? 'Clips differ in size, so using Compatibility mode…' : 'Starting…');
+
+  const total = clips.reduce((a, c) => a + c.duration, 0);
+  let doneTime = 0;
+
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC({ latencyHint: 'playback' });
+  let node = null, audioOk = true, rec = null, stopped = null;
+  const chunks = [];
+  let failed = false, cancelled = false;
+
+  try {
+    await ac.resume();
+    const dest = ac.createMediaStreamDestination();
+    try { node = ac.createMediaElementSource(v); node.connect(dest); }
+    catch (e) { audioOk = false; }
+
+    const stream = $cv.captureStream(FPS);
+    dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+
+    const bitrate = computeBitrate(clips, W, H);
+    rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: bitrate, audioBitsPerSecond: 128_000 });
+    rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    stopped = new Promise(res => rec.onstop = res);
+
+    ctx2d.fillStyle = '#000'; ctx2d.fillRect(0, 0, W, H);
+    rec.start(1000);
+
+    function playClip(c, idx) {
+      return new Promise((resolve, reject) => {
+        let timer = null, frameCb = null, finished = false, started = false;
+        const finish = err => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          if (frameCb && v.cancelVideoFrameCallback) { try { v.cancelVideoFrameCallback(frameCb); } catch (_) {} }
+          frameCb = null;
+          currentAbort = null;
+          v.onended = v.onerror = v.onloadeddata = null;
+          try { v.pause(); } catch (_) {}
+          err ? reject(err) : resolve();
+        };
+        currentAbort = () => finish(Object.assign(new Error('Cancelled.'), { cancelled: true }));
+
+        v.onerror = () => {
+          const e = new Error(`Video ${idx + 1} (${c.file.name}) could not be played` + (v.error ? ` (media error ${v.error.code})` : '') + '.');
+          e.retryable = !started;   // failed before playback began (e.g. decoder busy) -> safe to retry
+          finish(e);
+        };
+        v.onended = () => { drawFrame(v); finish(); };
+        v.onloadeddata = async () => {
+          v.onloadeddata = null;
+          try { await v.play(); }
+          catch (e) { return finish(new Error(`Video ${idx + 1}: playback was blocked (${e.name}). Keep this tab in the foreground and try again.`)); }
+          started = true;
+          // Draw exactly when the video presents a new frame (keeps picture locked to audio).
+          const tick = () => {
+            if (finished) return;
+            drawFrame(v);
+            setProgress((doneTime + v.currentTime) / total * 100);
+            if (v.requestVideoFrameCallback) frameCb = v.requestVideoFrameCallback(tick);
+            else timer = setTimeout(tick, 1000 / FPS);
+          };
+          tick();
+        };
+        v.src = c.url;
+        v.load();
+      });
+    }
+
+    for (let i = 0; i < clips.length; i++) {
+      if (cancelRequested) throw Object.assign(new Error('Cancelled.'), { cancelled: true });
+      say(`Merging video ${i + 1} of ${clips.length}…`);
+      for (let attempt = 0; ; attempt++) {
+        try { await playClip(clips[i], i); break; }
+        catch (e) {
+          if (e.retryable && attempt < 3 && !cancelRequested) { await new Promise(r => setTimeout(r, 800)); continue; }
+          throw e;
+        }
+      }
+      doneTime += clips[i].duration;
+      await new Promise(r => setTimeout(r, 150));   // let the phone release the previous decoder
+    }
+    setProgress(100);
+    say('Finalising…');
+    await new Promise(r => setTimeout(r, 400));
+  } catch (err) {
+    failed = true;
+    if (err.cancelled) { cancelled = true; say('Cancelled.'); }
+    else say('Error: ' + err.message, true);
+  } finally {
+    currentAbort = null;
+    try { rec && rec.state !== 'inactive' && rec.stop(); } catch (_) {}
+    if (stopped) await stopped;
+    try { node && node.disconnect(); } catch (_) {}
+    try { ac.close(); } catch (_) {}
+    v.onended = v.onerror = v.onloadeddata = null;
+    v.removeAttribute('src'); try { v.load(); } catch (_) {}
+    v.remove();
+    merging = false; render();
+    $cv.style.display = 'none';
+    $cancel.style.display = 'none';
+  }
+
+  if (!failed && !cancelled && chunks.length) {
+    const type = mime.split(';')[0];
+    const blob = new Blob(chunks, { type });
+    const ext = type === 'video/mp4' ? 'mp4' : 'webm';
+    showResult(blob, ext, `${ext.toUpperCase()} · ${W}×${H} · ${fmtMB(blob.size)} · ${fmtT(total)}`);
+    let msg = fbNote ? `Done. Exact join failed (${fbNote}), so Compatibility mode was used.` : 'Done.';
+    if (ext !== 'mp4') msg += ' (Your browser produced WebM instead of MP4.)';
+    if (!audioOk) msg += ' Warning: audio could not be captured, so the video has no sound.';
+    say(msg, audioOk ? '' : 'warn');
+  }
+});
+
+render();
+</script>
+</body>
+</html>
